@@ -6,7 +6,9 @@ Set the lead and the clock and get one of three calls: *sit them*, *too close to
 
 ## Try it
 
-Open `docs/index.html` in a browser. There is nothing to install and it works offline.
+**Live page: https://vloody71.github.io/SportMaster/**
+
+You can also open `docs/index.html` in a browser. There is nothing to install and it works offline.
 
 1. **Make the call.** Five real 4th-quarter moments. You decide first, then see the model, the final score and what the coach did.
 2. **Try any lead.** Move two sliders or click the map.
