@@ -1,0 +1,58 @@
+# Safe Lead
+
+**When is an NBA game decided, so the coach can sit the stars?**
+
+Set the lead and the clock and get one of three calls: *sit them*, *too close to call*, or *keep playing*. Then replay any of 1,230 real games and see how long the stars stayed on after the game was decided.
+
+## Try it
+
+Open `docs/index.html` in a browser. There is nothing to install and it works offline.
+
+1. **Make the call.** Five real 4th-quarter moments. You decide first, then see the model, the final score and what the coach did.
+2. **Try any lead.** Move two sliders or click the map.
+3. **Replay a game.** Pick a team and a game and see the call at every minute, next to the minutes each star played.
+
+## What we found (2024/25 season)
+
+- Stars played **7,861 minutes** after the game was decided. That is 17% of all their 4th-quarter time.
+- Utah's stars played 56% of the decided time available to them. The LA Clippers' stars played 19%.
+- A lead is safe at 24 points with 12 minutes left, 18 with 6, and 11 with 2.
+
+"Decided" means the model gives the team in front at least a 99.5% chance to win. A "star" averaged 30 or more minutes over up to 40 earlier games.
+
+## How we tested it
+
+The model is a logistic regression on the lead and the time left. It learned from 2021/22 and 2022/23, was calibrated on 2023/24, and was tested on 2024/25.
+
+| Rule | Safe checks | Games | Games lost anyway |
+|---|---|---|---|
+| Safe Lead | 4,309 | 775 | 3 |
+| Bill James' rule, without his possession term | 2,812 | 624 | 0 |
+
+A check is one look at the score, once a minute. The old rule never missed, but it waits longer. Ours finds 53% more safe minutes and pays with three misses. All three are listed on the page.
+
+We also compared minutes and fouls for 20 players and games with ESPN box scores. All 20 matched.
+
+## Limits
+
+- The model sees only the lead and the clock. It does not know who is playing, who has the ball, or how strong the teams are.
+- We raised the line from 99% to 99.5% after 99% proved too bold on the same 2024/25 season. A fair test needs a new season, and we have not run it.
+- We did not test whether resting stars prevents injuries.
+- A star who left hurt or fouled out counts as resting.
+
+## Rebuild the data
+
+Needs Python 3.12 with `numpy`, `scipy` and `scikit-learn`.
+
+1. Download `cdnnba_2021` to `cdnnba_2024` from [shufinskiy/nba_data](https://github.com/shufinskiy/nba_data) and unpack each file to `data/raw/<year>/cdnnba_<year>.csv`.
+2. For each year run `python pipeline/parse_season.py <year>` and `python pipeline/extract_score.py <year>`.
+3. Run `python pipeline/build_data.py`. It writes `docs/data.js`.
+
+| Path | What it is |
+|---|---|
+| `docs/` | The page: HTML, CSS, plain JavaScript and the data |
+| `pipeline/parse_season.py` | Rebuilds who was on court from play-by-play |
+| `pipeline/extract_score.py` | Score over time for every game |
+| `pipeline/build_data.py` | Fits and tests the model, counts the star minutes |
+
+Built with help from Claude Code. A student project, not connected with the NBA.
