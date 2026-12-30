@@ -24,21 +24,28 @@ You can also open `docs/index.html` in a browser. There is nothing to install an
 
 ## How we tested it
 
-The model is a logistic regression on the lead and the time left. It learned from 2021/22 and 2022/23, was calibrated on 2023/24, and was tested on 2024/25.
+The model is a logistic regression on the lead and the time left. It learned from 2021/22 and 2022/23 and was calibrated on 2023/24.
 
-| Rule | Safe checks | Games | Games lost anyway |
-|---|---|---|---|
-| Safe Lead | 4,309 | 775 | 3 |
-| Bill James' rule, without his possession term | 2,812 | 624 | 0 |
+We tested it twice. The first test was 2024/25, and we chose the 99.5% line after looking at that season. So we froze the model and the line, downloaded 2025/26, and ran it once.
 
-A check is one look at the score, once a minute. The old rule never missed, but it waits longer. Ours finds 53% more safe minutes and pays with three misses. All three are listed on the page.
+| Season | Rule | Safe checks | Games called decided | Lost anyway |
+|---|---|---|---|---|
+| 2025/26, the fair test | Safe Lead | 4,594 | 789 | 2 |
+| 2025/26, the fair test | Bill James' rule | 3,106 | 638 | 0 |
+| 2024/25 | Safe Lead | 4,309 | 775 | 3 |
+| 2024/25 | Bill James' rule | 2,812 | 624 | 0 |
+
+A check is one look at the score, once a minute. Bill James' rule is used without his half point for ball possession. The old rule never missed, but it waits longer. Ours finds about 50% more safe minutes and pays with a few misses. All five are listed on the page, and we checked the final scores of the two 2025/26 misses against ESPN.
+
+In 2025/26 stars played 6,618 minutes after a safe call, again 17% of their 4th-quarter time.
 
 We also compared minutes and fouls for 20 players and games with ESPN box scores. All 20 matched.
 
 ## Limits
 
 - The model sees only the lead and the clock. It does not know who is playing, who has the ball, or how strong the teams are.
-- We raised the line from 99% to 99.5% after 99% proved too bold on the same 2024/25 season. A fair test needs a new season, and we have not run it.
+- Two misses in 789 games is a small count. The true miss rate could be as high as 0.9%.
+- The replay and the team table show 2024/25. The 2025/26 season is used only for the test.
 - We did not test whether resting stars prevents injuries.
 - A star who left hurt or fouled out counts as resting.
 
@@ -46,7 +53,7 @@ We also compared minutes and fouls for 20 players and games with ESPN box scores
 
 Needs Python 3.12 with `numpy`, `scipy` and `scikit-learn`.
 
-1. Download `cdnnba_2021` to `cdnnba_2024` from [shufinskiy/nba_data](https://github.com/shufinskiy/nba_data) and unpack each file to `data/raw/<year>/cdnnba_<year>.csv`.
+1. Download `cdnnba_2021` to `cdnnba_2025` from [shufinskiy/nba_data](https://github.com/shufinskiy/nba_data) and unpack each file to `data/raw/<year>/cdnnba_<year>.csv`.
 2. For each year run `python pipeline/parse_season.py <year>` and `python pipeline/extract_score.py <year>`.
 3. Run `python pipeline/build_data.py`. It writes `docs/data.js`.
 

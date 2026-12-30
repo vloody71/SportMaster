@@ -111,6 +111,7 @@ function teams() {
   const A = S.audit, top = 0.7;
   $("#teams-sub").innerHTML = `In 2024/25 stars played <strong>${A.decided.toLocaleString("en-US")} minutes</strong> after the game was decided, ${(A.share * 100).toFixed(0)}% of all their 4th-quarter time. The bar shows how much of the available decided time each team's stars played. League: ${(A.stayed * 100).toFixed(0)}%.`;
   $("#table").innerHTML = `<div class="bars">${A.teams.map((t) => `<button class="bar" data-t="${t.team}"><b>${t.team}</b><span class="track"><i style="width:${t.share / top * 100}%"></i><u style="left:${t.lo / top * 100}%;width:${(t.hi - t.lo) / top * 100}%"></u></span><span class="v">${(t.share * 100).toFixed(0)}%</span><small>${TEAM[t.team]}: ${t.played} of ${t.could} star minutes, ${t.games} games. Range ${(t.lo * 100).toFixed(0)}% to ${(t.hi * 100).toFixed(0)}%.</small></button>`).join("")}</div>`;
+  $("#habit").textContent = `Is it a team habit? Only partly. The order of teams in 2025/26 follows this one loosely (rank correlation ${S.fresh.habit}).`;
   $("#table").onclick = (e) => { const b = e.target.closest(".bar"); if (b) { fillGames(b.dataset.t); $("#replay").scrollIntoView(); } };
 }
 
@@ -118,12 +119,21 @@ function teams() {
 function proof() {
   const { model: m, james: j, calibration: cal } = S.test;
   const wrong = GAMES.map((g) => ({ g, k: [...Array(12)].map((_, i) => at(g, 12 - i)).find((x) => x.p >= S.model.safe && x.d * (g.fh - g.fa) < 0) })).filter((x) => x.k);
-  const P = (x) => (x * 100).toFixed(1) + "%";
-  $("#proof-body").innerHTML = `<p class="sub">The model learned from 2021/22 and 2022/23, was adjusted on 2023/24, and was tested on 2024/25, a season it never learned from.</p>
+  const P = (x) => (x * 100).toFixed(1) + "%", N = (x) => x.toLocaleString("en-US");
+  const F = S.fresh, fm = F.test.model, fj = F.test.james;
+  const missed = F.misses.map((x) => { const upHome = x.up === x.home, o = upHome ? x.away : x.home; return `<li>${TEAM[x.up]} led ${TEAM[o]} by ${x.lead} with ${x.left}:00 left and lost ${upHome ? x.fh : x.fa}–${upHome ? x.fa : x.fh}${x.ot ? " in overtime" : ""} (${day(x.date)}).</li>`; }).join("");
+  $("#proof-body").innerHTML = `<p class="sub">The model learned from 2021/22 and 2022/23, was adjusted on 2023/24, and was then tested on two later seasons it never learned from.</p>
   <div class="proof">
-    <div class="card"><div class="hero">${m.lost} of ${m.games}</div><p>games called decided were lost by the team in front. The true rate is likely between ${(m.lo * 100).toFixed(1)}% and ${(m.hi * 100).toFixed(1)}%.</p>
+    <div class="card wide"><div><h3>The fair test: 2025/26</h3><div class="hero">${fm.lost} of ${fm.games}</div>
+      <p>games called decided were lost by the team in front. The true rate is likely below ${(fm.hi * 100).toFixed(1)}%.</p>
+      <p>We fixed the model and the 99.5% line first. Only then did we download the 2025/26 season and run it once. Nothing was changed afterwards.</p></div>
+      <div><div class="scroll"><table class="plain"><thead><tr><th scope="col">2025/26</th><th scope="col">Safe checks</th><th scope="col">Games</th><th scope="col">Lost</th></tr></thead><tbody>
+      <tr><td>Safe Lead</td><td>${N(fm.checks)}</td><td>${fm.games}</td><td>${fm.lost}</td></tr><tr><td>Bill James</td><td>${N(fj.checks)}</td><td>${fj.games}</td><td>${fj.lost}</td></tr></tbody></table></div>
+      <h3>The two misses</h3><ul>${missed}</ul>
+      <p>Stars played ${N(F.audit.decided)} minutes after a safe call, ${(F.audit.share * 100).toFixed(0)}% of their 4th-quarter time. Almost the same as the year before.</p></div></div>
+    <div class="card"><h3>The first test: 2024/25</h3><p><strong>${m.lost} of ${m.games}</strong> games called decided were lost by the team in front. The true rate is likely between ${(m.lo * 100).toFixed(1)}% and ${(m.hi * 100).toFixed(1)}%.</p>
       <h3>The three misses</h3><ul>${wrong.map(({ g, k }) => { const up = k.d > 0 ? g.home : g.away, w = g.fh > g.fa ? g.home : g.away; return `<li><button class="link" data-g="${g.id}" data-w="${w}">${TEAM[up]} led by ${Math.abs(k.d)} with ${12 - k.i}:00 left. ${TEAM[w]} won.</button></li>`; }).join("")}</ul></div>
-    <div class="card"><h3>Against a simple rule</h3><p>Bill James' old test: take the lead, subtract 3, square it. If that is more than the seconds left, the game is over. We left out his half point for ball possession.</p>
+    <div class="card"><h3>Against a simple rule (2024/25)</h3><p>Bill James' old test: take the lead, subtract 3, square it. If that is more than the seconds left, the game is over. We left out his half point for ball possession.</p>
       <div class="scroll"><table class="plain"><thead><tr><th scope="col">Rule</th><th scope="col">Safe checks</th><th scope="col">Games</th><th scope="col">Lost</th></tr></thead><tbody>
       <tr><td>Safe Lead</td><td>${m.checks.toLocaleString("en-US")}</td><td>${m.games}</td><td>${m.lost}</td></tr><tr><td>Bill James</td><td>${j.checks.toLocaleString("en-US")}</td><td>${j.games}</td><td>${j.lost}</td></tr></tbody></table></div>
       <p>The old rule never missed, but it waits longer. Ours finds ${Math.round((m.checks / j.checks - 1) * 100)}% more safe minutes and pays with ${m.lost} misses.</p></div>
@@ -132,7 +142,7 @@ function proof() {
       <p>Just under the safe line the model is a little too sure. That is why we say “too close to call” there.</p></div>
     <div class="card"><h3>What it does not know</h3><ul>
       <li>It sees only the lead and the clock. Not who is playing, who has the ball, or how strong the teams are.</li>
-      <li>We raised the safe line from 99% to 99.5% after 99% proved too bold on this same season. A new season is the fair test, and we have not run it.</li>
+      <li>We raised the safe line from 99% to 99.5% after 99% proved too bold on 2024/25. That is why we ran the 2025/26 test and changed nothing after it.</li>
       <li>It does not show that resting stars prevents injuries. We did not test that.</li>
       <li>A star is anyone who averaged 30 minutes over up to 40 earlier games. One who left hurt or fouled out counts as resting.</li>
       <li>Coaches may have good reasons to keep a star in, such as rhythm or a return from injury.</li></ul></div>

@@ -1,24 +1,26 @@
-"""Fit the safe-lead model, test it on 2024/25 and write docs/data.js.
+"""Fit the safe-lead model, test it and write docs/data.js.
 
-Train: 2021/22 and 2022/23. Calibrate: 2023/24. Test: 2024/25 (never used for fitting).
+Train: 2021/22 and 2022/23. Calibrate: 2023/24.
+Test: 2024/25 (never used for fitting; the 99.5% line was chosen after looking at it).
+Fresh test: 2025/26 (model and line frozen before this season was downloaded).
 Needs data/work/*.npz and players_*.csv from parse_season.py and extract_score.py.
 """
 import bisect, collections, csv, datetime, json, os
 import numpy as np
-from scipy.stats import beta
+from scipy.stats import beta, spearmanr
 from sklearn.linear_model import LogisticRegression
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 W = os.path.join(os.environ.get("SAFE_LEAD_DATA", os.path.join(ROOT, "data")), "work")
 SAFE, EDGE, STAR = .995, .97, 30          # safe line, "too close to call" line, star = 30+ min average
-TEST = 2024
+TEST, FRESH = 2024, 2025
 NAMES = dict(zip(range(1610612737, 1610612767), "ATL BOS CLE NOP CHI DAL DEN GSW HOU LAC LAL MIA MIL MIN BKN NYK ORL IND PHI PHX POR SAC SAS OKC TOR UTA MEM WAS DET CHA".split()))
 LEFT = list(range(12, 0, -1))             # minutes left at each checkpoint
 
 # ---------- load
 score, home, season = {}, {}, {}
 rows = []
-for s in range(2021, 2025):
+for s in range(2021, FRESH + 1):
     for g, t, a, b in np.load(os.path.join(W, f"score_{s}.npz"))["s"]:
         g = int(g); season[g] = s
         if t < 0:
@@ -46,7 +48,7 @@ def feats(lead, left):
     return np.column_stack([L / np.sqrt(T), L, L * L / T / 10, L / T, np.log(T), np.sqrt(L)])
 
 
-D = {s: [] for s in range(2021, 2025)}
+D = {s: [] for s in range(2021, FRESH + 1)}
 for g, s in season.items():
     fin = score[g][1][-1] - score[g][2][-1]
     for left in LEFT:
@@ -64,85 +66,101 @@ coef = [float(c) * k for c in m1.coef_[0]]
 icpt = float(m1.intercept_[0]) * k + float(m2.intercept_[0])
 prob = lambda L, T: 1 / (1 + np.exp(-(feats(L, T) @ coef + icpt)))
 
-# ---------- test
-te = D[TEST]; p = prob(te[:, 2], te[:, 1]); won = te[:, 3] == 1
+
+# ---------- test one season
+def test_season(s):
+    te = D[s]; p = prob(te[:, 2], te[:, 1]); won = te[:, 3] == 1
+
+    def judge(q):
+        gs, lost = set(te[q, 0]), set(te[q & ~won, 0])
+        n, x = len(gs), len(lost)
+        lo = beta.ppf(.025, x, n - x + 1) if x else 0
+        return dict(checks=int(q.sum()), games=n, lost=x, lostChecks=int((q & ~won).sum()), hi=round(float(beta.ppf(.975, x + 1, n - x)), 5), lo=round(float(lo), 5))
+
+    james = (np.maximum(te[:, 2] - 3, 0) ** 2) > te[:, 1] * 60     # Bill James' rule without the possession term
+    t = dict(all=int(len(te)), allGames=len(set(te[:, 0])), model=judge(p >= SAFE), loose=judge(p >= .99), james=judge(james),
+             brier=round(float(np.mean((p - won) ** 2)), 4), base=round(float(np.mean((won.mean() - won) ** 2)), 4))
+    t["model"]["expected"] = round(float((1 - p[p >= SAFE]).sum()), 1)
+    t["calibration"] = []
+    for lo, hi in ((.5, .7), (.7, .85), (.85, .95), (.95, .985), (.985, .995), (.995, 1.01)):
+        q = (p >= lo) & (p < hi)
+        t["calibration"].append(dict(lo=lo, hi=min(hi, 1), n=int(q.sum()), said=round(float(p[q].mean()), 4), won=round(float(won[q].mean()), 4)))
+    return t
 
 
-def judge(q):
-    gs, lost = set(te[q, 0]), set(te[q & ~won, 0])
-    n, x = len(gs), len(lost)
-    lo = beta.ppf(.025, x, n - x + 1) if x else 0
-    return dict(checks=int(q.sum()), games=n, lost=x, lostChecks=int((q & ~won).sum()), hi=round(float(beta.ppf(.975, x + 1, n - x)), 5), lo=round(float(lo), 5))
+# ---------- games and the audit of star minutes
+def audit_season(s):
+    b = np.load(os.path.join(W, f"bins_{s}.npz"))["b"]
+    cell = collections.defaultdict(lambda: [0] * 12)
+    for r in b:
+        g, pid, tm, mn = int(r[0]), int(r[1]), int(r[2]), int(r[4])
+        if avg[g, pid] >= STAR:
+            cell[g, tm, pid]
+            if 36 <= mn < 48:
+                cell[g, tm, pid][mn - 36] = min(60, round(r[5]))
+    by = collections.defaultdict(list)
+    for (g, tm, pid), v in cell.items():
+        by[g].append((tm, pid, v))
+    games, misses, per = [], [], collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0]))
+    q4 = decided = front = 0
+    for g in sorted((x for x in season if season[x] == s), key=lambda x: (start[x], x)):
+        h = home[g]; a = next(t for t in teams[g] if t != h)
+        line = [at(g, (48 - left) * 60) for left in LEFT]
+        pr = [float(prob([abs(x - y)], [l])[0]) if x != y else .5 for (x, y), l in zip(line, LEFT)]
+        fh, fa = score[g][1][-1], score[g][2][-1]
+        ps = []
+        for tm, pid, v in sorted(by[g], key=lambda z: (z[0] != h, -avg[g, z[1]])):
+            ps.append([name[pid], 0 if tm == h else 1, round(avg[g, pid], 1), v])
+            q4 += sum(v)
+            for i in range(12):
+                if pr[i] >= SAFE:
+                    decided += v[i]
+                    ahead = (line[i][0] > line[i][1]) == (tm == h)
+                    front += v[i] if ahead else 0
+                    per[tm][g][0] += v[i]; per[tm][g][1] += 60
+        day = (datetime.datetime.fromisoformat(start[g][:19]) - datetime.timedelta(hours=8)).date().isoformat()   # UTC -> US game day
+        games.append([g, day, NAMES[h], NAMES[a], [x for x, _ in line], [y for _, y in line], fh, fa, int(secs[g] > 2880), ps])
+        bad = [(l, x, y) for (x, y), l, q in zip(line, LEFT, pr) if q >= SAFE and (x - y) * (fh - fa) < 0]
+        if bad:
+            l, x, y = bad[0]
+            misses.append(dict(date=day, home=NAMES[h], away=NAMES[a], up=NAMES[h] if x > y else NAMES[a], lead=abs(x - y), left=l, fh=fh, fa=fa, ot=int(secs[g] > 2880)))
+    rng = np.random.default_rng(5)
+    table = []
+    for tm, gs in per.items():
+        M = np.array(list(gs.values()), float)
+        z = M[rng.integers(0, len(M), (2000, len(M)))].sum(1); sh = z[:, 0] / z[:, 1]
+        table.append(dict(team=NAMES[tm], games=len(M), played=round(M[:, 0].sum() / 60), could=round(M[:, 1].sum() / 60), share=round(float(M[:, 0].sum() / M[:, 1].sum()), 4),
+                          lo=round(float(np.percentile(sh, 2.5)), 3), hi=round(float(np.percentile(sh, 97.5)), 3)))
+    table.sort(key=lambda x: -x["share"])
+    tot = np.array([v for gs in per.values() for v in gs.values()], float).sum(0)
+    audit = dict(q4=round(q4 / 60), decided=round(decided / 60), front=round(front / 60), behind=round((decided - front) / 60), share=round(decided / q4, 4),
+                 stayed=round(float(tot[0] / tot[1]), 4), teams=table)
+    return audit, games, misses
 
 
-james = (np.maximum(te[:, 2] - 3, 0) ** 2) > te[:, 1] * 60     # Bill James' rule without the possession term
-test = dict(all=int(len(te)), allGames=len(set(te[:, 0])), model=judge(p >= SAFE), loose=judge(p >= .99), james=judge(james),
-            brier=round(float(np.mean((p - won) ** 2)), 4), base=round(float(np.mean((won.mean() - won) ** 2)), 4))
-test["model"]["expected"] = round(float((1 - p[p >= SAFE]).sum()), 1)
-cal_rows = []
-for lo, hi in ((.5, .7), (.7, .85), (.85, .95), (.95, .985), (.985, .995), (.995, 1.01)):
-    q = (p >= lo) & (p < hi)
-    cal_rows.append(dict(lo=lo, hi=min(hi, 1), n=int(q.sum()), said=round(float(p[q].mean()), 4), won=round(float(won[q].mean()), 4)))
-test["calibration"] = cal_rows
-
-# ---------- games and the audit
-b = np.load(os.path.join(W, f"bins_{TEST}.npz"))["b"]
-cell = collections.defaultdict(lambda: [0] * 12)
-for r in b:
-    g, pid, tm, mn = int(r[0]), int(r[1]), int(r[2]), int(r[4])
-    if avg[g, pid] >= STAR:
-        cell[g, tm, pid]
-        if 36 <= mn < 48:
-            cell[g, tm, pid][mn - 36] = min(60, round(r[5]))
-by = collections.defaultdict(list)
-for (g, tm, pid), v in cell.items():
-    by[g].append((tm, pid, v))
-games, per = [], collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0]))
-q4 = decided = front = 0
-for g in sorted((x for x in season if season[x] == TEST), key=lambda x: (start[x], x)):
-    h = home[g]; a = next(t for t in teams[g] if t != h)
-    line = [at(g, (48 - left) * 60) for left in LEFT]
-    pr = [float(prob([abs(x - y)], [l])[0]) if x != y else .5 for (x, y), l in zip(line, LEFT)]
-    ps = []
-    for tm, pid, v in sorted(by[g], key=lambda z: (z[0] != h, -avg[g, z[1]])):
-        ps.append([name[pid], 0 if tm == h else 1, round(avg[g, pid], 1), v])
-        q4 += sum(v)
-        for i in range(12):
-            if pr[i] >= SAFE:
-                decided += v[i]
-                ahead = (line[i][0] > line[i][1]) == (tm == h)
-                front += v[i] if ahead else 0
-                per[tm][g][0] += v[i]; per[tm][g][1] += 60
-    day = (datetime.datetime.fromisoformat(start[g][:19]) - datetime.timedelta(hours=8)).date().isoformat()   # UTC -> US game day
-    games.append([g, day, NAMES[h], NAMES[a], [x for x, _ in line], [y for _, y in line], score[g][1][-1], score[g][2][-1], int(secs[g] > 2880), ps])
-rng = np.random.default_rng(5)
-table = []
-for tm, gs in per.items():
-    M = np.array(list(gs.values()), float)
-    z = M[rng.integers(0, len(M), (2000, len(M)))].sum(1); sh = z[:, 0] / z[:, 1]
-    table.append(dict(team=NAMES[tm], games=len(M), played=round(M[:, 0].sum() / 60), could=round(M[:, 1].sum() / 60), share=round(M[:, 0].sum() / M[:, 1].sum(), 4),
-                      lo=round(float(np.percentile(sh, 2.5)), 3), hi=round(float(np.percentile(sh, 97.5)), 3)))
-table.sort(key=lambda x: -x["share"])
-tot = np.array([v for gs in per.values() for v in gs.values()], float).sum(0)
-audit = dict(q4=round(q4 / 60), decided=round(decided / 60), front=round(front / 60), behind=round((decided - front) / 60), share=round(decided / q4, 4),
-             stayed=round(float(tot[0] / tot[1]), 4), teams=table)
+test, (audit, games, miss_old) = test_season(TEST), audit_season(TEST)
+ftest, (faudit, fgames, fmiss) = test_season(FRESH), audit_season(FRESH)
+old, new = {t["team"]: t["share"] for t in audit["teams"]}, {t["team"]: t["share"] for t in faudit["teams"]}
+rho = spearmanr([old[t] for t in old], [new[t] for t in old])
+fresh = dict(test=ftest, misses=fmiss, audit={x: faudit[x] for x in faudit if x != "teams"},
+             top=faudit["teams"][:3], bottom=faudit["teams"][-3:], habit=round(float(rho.statistic), 2))
 line99 = {l: next((L for L in range(1, 60) if prob([L], [l])[0] >= SAFE), None) for l in LEFT}
-out = dict(model=dict(coef=coef, intercept=icpt, safe=SAFE, edge=EDGE), test=test, audit=audit, safeLead=line99, games=games)
-os.makedirs(os.path.join(ROOT, "docs"), exist_ok=True)
+out = dict(model=dict(coef=coef, intercept=icpt, safe=SAFE, edge=EDGE), test=test, audit=audit, safeLead=line99, fresh=fresh, games=games)
 path = os.path.join(ROOT, "docs", "data.js")
+if os.path.exists(path):   # the model must not move when a new season is added
+    prev = json.loads(open(path, encoding="utf-8").read()[len("window.SAFE_LEAD="):-1])
+    assert np.allclose(prev["model"]["coef"], coef, rtol=1e-9) and abs(prev["model"]["intercept"] - icpt) < 1e-9, "model changed"
+    assert prev["test"] == test and prev["audit"] == audit and prev["games"] == games, "2024/25 numbers changed"
+    print("model and 2024/25 numbers are identical to the published ones")
+os.makedirs(os.path.dirname(path), exist_ok=True)
 with open(path, "w", encoding="utf-8") as f:
     f.write("window.SAFE_LEAD=" + json.dumps(out, ensure_ascii=False, separators=(",", ":")) + ";")
-assert len(games) >= test["allGames"]
-print(json.dumps({x: test[x] for x in ("model", "loose", "james", "brier", "base")}, indent=1))
-print(cal_rows); print({x: audit[x] for x in audit if x != "teams"}); print(line99)
-print(table[:4], table[-4:]); print("games", len(games), "size kB", os.path.getsize(path) // 1024)
-# games worth showing first
-fail = [g for g in games if any(prob([abs(x - y)], [l])[0] >= SAFE and (x - y) * (g[6] - g[7]) < 0 for x, y, l in zip(g[4], g[5], LEFT) if x != y)]
-print("model was wrong:", [(g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]) for g in fail])
-waste = []
-for g in games:
-    pr = [prob([abs(x - y)], [l])[0] if x != y else 0 for x, y, l in zip(g[4], g[5], LEFT)]
-    waste.append((sum(v for pl in g[9] for v, q in zip(pl[3], pr) if q >= SAFE) / 60, g[0], g[1], g[2], g[3], g[4][0], g[5][0], g[6], g[7]))
-print("most decided star minutes:", sorted(waste, reverse=True)[:8])
-near = [(g[0], g[1], g[2], g[3], l, x, y, g[6], g[7]) for g in games for x, y, l in zip(g[4], g[5], LEFT) if l >= 5 and x != y and .97 <= prob([abs(x - y)], [l])[0] < SAFE and (x - y) * (g[6] - g[7]) < 0]
-print("borderline and lost:", near)
+for nm, t, a, ms in (("2024/25", test, audit, miss_old), ("2025/26 fresh", ftest, faudit, fmiss)):
+    print("\n==", nm, "games", t["allGames"])
+    print(json.dumps({x: t[x] for x in ("model", "loose", "james", "brier", "base")}))
+    print([(c["lo"], c["said"], c["won"], c["n"]) for c in t["calibration"]])
+    print({x: a[x] for x in a if x != "teams"})
+    print("most", [(x["team"], x["share"]) for x in a["teams"][:4]], "least", [(x["team"], x["share"]) for x in a["teams"][-4:]])
+    print("misses", ms)
+print("\nteam habit, Spearman 2024/25 vs 2025/26:", rho)
+print(line99, "size kB", os.path.getsize(path) // 1024)
